@@ -1,0 +1,116 @@
+# Regenerate the package index from its upstream repositories and publish it
+# to GitHub Pages.
+#
+# Nothing generated is ever committed back: `out/` is uploaded as a Pages
+# artifact and deployed from there, so the branch holds only inputs (the
+# generator, `sources.toml`, the fixtures) and the site is a pure function of
+# them plus whatever upstream said at cron time.
+#
+# Every action is pinned to a commit sha rather than a tag: a tag is mutable,
+# and this workflow runs unattended with `pages: write`.
+name: index
+
+on:
+  # 04:17 UTC daily. Off the hour because GitHub's scheduler queues the
+  # top-of-hour slots hardest, and this job has no deadline.
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      native_repo_url:
+        description: >-
+          Override the rustyfi-native source URL (sources.toml's `rustyfi-repo`).
+          Leave blank to use whatever sources.toml declares.
+        required: false
+        default: ""
+      allow_missing:
+        description: "Publish even if a required source could not be fetched"
+        type: boolean
+        required: false
+        default: false
+
+# The default token is read-only; Pages deployment needs `pages: write` and
+# the OIDC token `deploy-pages` exchanges for its deployment credential.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time, and never cancel one midway: a half-deployed index
+# would serve a `packages/` tree that no longer matches its own listing.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the generator
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Before touching the network: the generator's own offline checks
+      # against the checked-in fixtures. A generator that cannot reproduce
+      # them must not get as far as publishing.
+      - name: Selftest
+        run: python3 tools/rustyfi_index.py selftest
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      # The only networked step. A required source that will not clone fails
+      # here; an optional one is recorded and the run continues.
+      - name: Fetch sources
+        env:
+          NATIVE_REPO_URL: ${{ inputs.native_repo_url }}
+        run: |
+          python3 tools/rustyfi_index.py fetch \
+            --source-url "rustyfi-repo=${NATIVE_REPO_URL}"
+
+      # `--base-url` is what the generated pages tell a user to put in their
+      # config.toml, so it has to be the URL Pages actually serves this site
+      # from rather than a value hard-coded in the generator.
+      - name: Build the index
+        env:
+          NATIVE_REPO_URL: ${{ inputs.native_repo_url }}
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          ALLOW_MISSING: ${{ inputs.allow_missing }}
+        run: |
+          extra=""
+          if [ "${ALLOW_MISSING}" = "true" ]; then extra="--allow-missing"; fi
+          python3 tools/rustyfi_index.py build \
+            --source-url "rustyfi-repo=${NATIVE_REPO_URL}" \
+            --base-url "${BASE_URL}" \
+            ${extra}
+
+      # The build log is long; this is the two-line summary a maintainer reads
+      # to see whether a source dropped out since yesterday.
+      - name: Summarise
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          info = json.load(open("out/build-info.json"))
+          print(f"### {info['package_count']} package(s)\n")
+          print("| source | status | packages | skipped |")
+          print("|---|---|---|---|")
+          for s in info["sources"]:
+              status = "ok" if s["available"] else f"UNAVAILABLE - {s['detail']}"
+              print(f"| `{s['id']}` | {status} | {s['package_count']} | {len(s['skipped'])} |")
+          PY
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: out
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
