@@ -1,0 +1,6 @@
+# `fetch`'s per-source checkouts and `build`'s site. Both are regenerated from
+# scratch every run, and committing the site back would make the published
+# index a thing someone could edit by hand.
+/work/
+/out/
+__pycache__/
