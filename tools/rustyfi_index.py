@@ -833,7 +833,6 @@ th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(-
          vertical-align: top; }
 th { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 td.v { white-space: nowrap; color: var(--muted); }
-td.who { color: var(--muted); font-size: .86rem; }
 p.byline { color: var(--muted); font-size: .9rem; margin: -.4rem 0 .8rem; }
 .tag { display: inline-block; font-size: .72rem; padding: .05rem .4rem; border: 1px solid var(--line);
        border-radius: 999px; color: var(--muted); }
@@ -879,7 +878,6 @@ def write_site(packages: dict[str, Package], results: list[SourceResult], out: P
             f'data-author="{who.lower()}">'
             f'<td><a href="package/{html.escape(name)}.html">{html.escape(name)}</a></td>'
             f'<td class="v">{html.escape(latest.version if latest else "")}</td>'
-            f'<td class="who">{who}</td>'
             f"<td>{desc}</td></tr>"
         )
 
@@ -919,7 +917,7 @@ A sparse index has no listing endpoint, so <code>rustyfi search</code> cannot
 enumerate it — filter the table below instead.</p>
 <h2>Packages</h2>
 <input type="search" id="filter" placeholder="Filter by name, author or description…" autocomplete="off">
-<div class="wrap"><table><thead><tr><th>Package</th><th>Latest</th><th>Author</th><th>Description</th></tr></thead>
+<div class="wrap"><table><thead><tr><th>Package</th><th>Latest</th><th>Description</th></tr></thead>
 <tbody id="rows">{''.join(rows)}</tbody></table></div>
 <h2>Sources</h2>
 <div class="wrap"><table><thead><tr><th>Id</th><th>Repository</th><th>Status</th><th>Packages</th></tr></thead>
@@ -1297,7 +1295,10 @@ def cmd_selftest(args, log) -> int:
             "Author: Shinichi Mogami &lt;mogassy@yahoo.co.jp&gt;" in easytable_html,
         )
         index_html = (out / "index.html").read_text(encoding="utf-8")
-        c.check("the listing has an Author column", "<th>Author</th>" in index_html)
+        c.check(
+            "the listing has NO Author column (it lives on the package page)",
+            "<th>Author</th>" not in index_html,
+        )
         c.check(
             "the filter box can match an author",
             'data-author="gfngfn"' in index_html and "dataset.author" in index_html,
