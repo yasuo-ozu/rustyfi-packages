@@ -1,0 +1,15 @@
+# Fixture: a rustyfi-native entry for a package the Satyrographos repository
+# also carries, so `selftest` has a real collision to resolve. It publishes
+# ONLY 0.2.0 — the version both sources have — leaving the newest version
+# (0.3.0) to come from the opam side, so one generated `xpath.toml` shows both
+# halves of the merge at once.
+#
+# The archive is deliberately unfetchable (`.invalid` is reserved for exactly
+# this): nothing in the offline selftest downloads it, and a copy-paste of it
+# into a real index fails loudly rather than resolving somewhere.
+description = "Advanced path algorithms in SATySFi (rustyfi-native build)"
+homepage = "https://github.com/yasuo-ozu/satysfi-xpath"
+
+[versions."0.2.0"]
+tarball_url = "https://packages.rustyfi.invalid/xpath/xpath-0.2.0.tar.gz"
+sha256 = "350d31b14ead234675ca2afe536bcd864398e0002ddd22eb37fd69b222526e8d"

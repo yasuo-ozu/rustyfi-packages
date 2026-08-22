@@ -1,0 +1,12 @@
+# Fixture: a package only the rustyfi-native repository has, carrying the one
+# field the opam translation can never produce — `dependencies` in the
+# solver's own constraint syntax. Archive URL unfetchable on purpose; see
+# xpath.toml.
+description = "A minimal rustyfi-native package, used only by the generator's selftest"
+
+[versions."0.1.0"]
+tarball_url = "https://packages.rustyfi.invalid/hello-rustyfi/hello-rustyfi-0.1.0.tar.gz"
+sha256 = "8b186f0c0cf3421e836f15a8a100e190dbb6ffb5e2bef9b533cb0c6065f1c57c"
+
+[versions."0.1.0".dependencies]
+xpath = "^0.3.0"

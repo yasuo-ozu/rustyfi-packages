@@ -1,0 +1,45 @@
+# The upstream repositories `tools/rustyfi_index.py` builds this index from.
+#
+# `priority` is the whole precedence rule: the sources are sorted by
+# `(priority, id)` once, before anything is read, and the first source to
+# publish a given (package, version) owns it. Nothing downstream can resolve a
+# collision by directory-walk or dict order, and two sources may never tie
+# (`id` breaks it).
+#
+# A `required` source that cannot be cloned fails the run instead of
+# publishing an index missing every package it carries. An optional one is
+# skipped, named in `build-info.json`, and flagged on the generated page.
+
+# rustyfi's own repository: the same `packages/<name>.toml` shape this index
+# publishes. It wins collisions because it is the port's own curated entry —
+# it can pin a rustyfi-ready archive and declare `dependencies` in the
+# solver's own constraint syntax, neither of which survives the opam
+# translation. It does not exist yet, hence the empty url: the run reports it
+# as unavailable and publishes the Satyrographos half.
+#
+# Point it somewhere with either the workflow's `native_repo_url` input or
+#     tools/rustyfi_index.py fetch --source-url rustyfi-repo=https://…
+[[source]]
+id = "rustyfi-repo"
+kind = "native"
+title = "rustyfi-repo"
+url = ""
+priority = 10
+required = false
+
+# Satyrographos' own OPAM repository — `packages/<id>/<id>.<version>/opam`,
+# with the archive in the opam's own `url { src: … checksum: … }` block.
+#
+# `strip_prefix` inverts the publishing convention: opam package
+# `satysfi-xpath` is the library a user types as `xpath`, and the index has to
+# be keyed by the name they type. Ids without the prefix (`satysfi` itself,
+# `satyrographos`, `conf-*`) are tooling, not libraries, and are dropped.
+[[source]]
+id = "satyrographos"
+kind = "opam"
+title = "na4zagin3/satyrographos-repo"
+url = "https://github.com/na4zagin3/satyrographos-repo"
+homepage = "https://github.com/na4zagin3/satyrographos-repo"
+strip_prefix = "satysfi-"
+priority = 20
+required = true
