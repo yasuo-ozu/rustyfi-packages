@@ -1,0 +1,31 @@
+# Fixture: a package only rustyfi's own repository has.
+#
+# It is also the only fixture here declaring `authors:`; the xpath entry beside
+# it deliberately does not, so the merge has a real author-shaped hole to fill
+# from the lower-precedence opam side.
+#
+# Its `depends:` is deliberately present AND deliberately not expected to
+# survive: the generator does not translate opam's dependency grammar, so the
+# published entry is a leaf. The selftest asserts that absence rather than
+# ignoring it, because it is a real cost of this repository's layout.
+opam-version: "2.0"
+synopsis: "A minimal rustyfi-native package, used only by the generator's selftest"
+authors: "Yasuo Ozu <yasuo@ozu.email>"
+license: "MIT"
+
+depends: [
+  "satysfi" {>= "0.0.5" & < "0.1"}
+  "satysfi-xpath" {>= "0.3.0"}
+]
+install: [
+  ["satyrographos" "opam" "install"
+   "--name" "hello-rustyfi"
+   "--prefix" "%{prefix}%"
+   "--script" "%{build}%/Satyristes"]
+]
+url {
+  src: "https://packages.rustyfi.invalid/hello-rustyfi/hello-rustyfi-0.1.0.tar.gz"
+  checksum: [
+    "sha256=8b186f0c0cf3421e836f15a8a100e190dbb6ffb5e2bef9b533cb0c6065f1c57c"
+  ]
+}

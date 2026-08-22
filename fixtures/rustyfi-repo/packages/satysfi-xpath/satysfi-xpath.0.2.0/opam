@@ -1,0 +1,27 @@
+# Fixture: an entry for a package the Satyrographos repository also carries, so
+# `selftest` has a real collision to resolve. It publishes ONLY 0.2.0 — the
+# version both sources have — leaving the newest (0.3.0) to come from the opam
+# side, so one generated `xpath.toml` shows both halves of the merge at once.
+#
+# No `authors:` on purpose: that is the hole the merge fills from the
+# lower-precedence source.
+#
+# The archive is deliberately unfetchable (`.invalid` is reserved for exactly
+# this): nothing in the offline selftest downloads it, and a copy-paste of it
+# into a real index fails loudly rather than resolving somewhere.
+opam-version: "2.0"
+synopsis: "Advanced path algorithms in SATySFi (rustyfi-repo build)"
+homepage: "https://github.com/yasuo-ozu/satysfi-xpath"
+
+install: [
+  ["satyrographos" "opam" "install"
+   "--name" "xpath"
+   "--prefix" "%{prefix}%"
+   "--script" "%{build}%/Satyristes"]
+]
+url {
+  src: "https://packages.rustyfi.invalid/xpath/xpath-0.2.0.tar.gz"
+  checksum: [
+    "sha256=350d31b14ead234675ca2afe536bcd864398e0002ddd22eb37fd69b222526e8d"
+  ]
+}

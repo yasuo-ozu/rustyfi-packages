@@ -529,9 +529,25 @@ def read_opam_source(src: Source, root: Path, log) -> SourceResult:
             opam_file = version_dir / "opam"
             if not opam_file.is_file():
                 continue
-            version = version_dir.name
-            if version.startswith(opam_id + "."):
-                version = version[len(opam_id) + 1:]
+            # opam keys a release by this directory, and the convention is
+            # `<id>.<version>`. A directory that does not follow it is NOT a
+            # release of this package, so refuse it rather than falling back to
+            # the whole directory name — that fallback published a package at
+            # an invented version (`wrong-name.1.0.0`), which a client would
+            # then be asked to pin. Upstream always names these correctly, so
+            # the fallback only ever fired on a mistake.
+            if not version_dir.name.startswith(opam_id + "."):
+                result.skipped.append(
+                    f"{opam_id}/{version_dir.name}: version directory is not "
+                    f"named `{opam_id}.<version>`"
+                )
+                continue
+            version = version_dir.name[len(opam_id) + 1:]
+            if not version:
+                result.skipped.append(
+                    f"{opam_id}/{version_dir.name}: names no version after `{opam_id}.`"
+                )
+                continue
             text = opam_file.read_text(encoding="utf-8", errors="replace")
             url = opam_url_block(text)
             if url is None:
@@ -1199,20 +1215,27 @@ def cmd_selftest(args, log) -> int:
         c.equal(
             "xpath description comes from the winning source",
             xpath["description"],
-            "Advanced path algorithms in SATySFi (rustyfi-native build)",
+            "Advanced path algorithms in SATySFi (rustyfi-repo build)",
         )
         # …but a field only the loser has is still filled in, which is how the
         # generated page can say which opam id a library is published under.
         c.equal("the opam id survives the merge", xpath["opam-package"], "satysfi-xpath")
         # The author takes that same fill-from-the-loser path. Asserting the
-        # native fixture declares none keeps this from passing vacuously if
+        # winning fixture declares none keeps this from passing vacuously if
         # someone adds one to it later.
-        native_xpath = tomllib.loads(
-            (here / "fixtures" / "rustyfi-repo" / "packages" / "xpath.toml").read_text(
-                encoding="utf-8"
-            )
+        winning_xpath = (
+            here
+            / "fixtures"
+            / "rustyfi-repo"
+            / "packages"
+            / "satysfi-xpath"
+            / "satysfi-xpath.0.2.0"
+            / "opam"
+        ).read_text(encoding="utf-8")
+        c.check(
+            "the winning xpath entry declares no author",
+            opam_authors(winning_xpath) is None,
         )
-        c.check("the winning xpath entry declares no author", "author" not in native_xpath)
         c.equal(
             "the author is filled in from the losing source",
             xpath["author"],
@@ -1247,13 +1270,32 @@ def cmd_selftest(args, log) -> int:
         )
 
         hello = tomllib.loads((pkgs / "hello-rustyfi.toml").read_text(encoding="utf-8"))
-        c.equal(
-            "a native entry keeps its dependencies",
-            hello["versions"]["0.1.0"]["dependencies"],
-            {"xpath": "^0.3.0"},
+        # A cost, asserted rather than left implicit: rustyfi's own repository
+        # now uses Satyrographos' opam layout, and opam's `depends:` grammar
+        # (`&`/`|`, filters) is deliberately not translated — so a dependency
+        # the fixture DOES declare reaches a client as a leaf. The fixture
+        # declares one precisely so this cannot regress unnoticed in either
+        # direction: if the reader ever learns to translate them, this fails
+        # and someone updates the README that documents the loss.
+        c.check(
+            "opam `depends:` does not reach the published entry",
+            "dependencies" not in hello["versions"]["0.1.0"],
+        )
+        c.check(
+            "…and the fixture really does declare one, so that is not vacuous",
+            "satysfi-xpath"
+            in (
+                here
+                / "fixtures"
+                / "rustyfi-repo"
+                / "packages"
+                / "satysfi-hello-rustyfi"
+                / "satysfi-hello-rustyfi.0.1.0"
+                / "opam"
+            ).read_text(encoding="utf-8"),
         )
         c.equal(
-            "a native entry's own author is published",
+            "the entry's own author is published",
             hello["author"],
             "Yasuo Ozu <yasuo@ozu.email>",
         )
@@ -1312,11 +1354,15 @@ def cmd_selftest(args, log) -> int:
         # --- 3. a source that contributed nothing ---------------------------
         print("a missing source degrades, loudly")
         empty_work = tmpdir / "work-missing"
-        (empty_work / "rustyfi-repo" / "packages").mkdir(parents=True)
-        (empty_work / "rustyfi-repo" / "packages" / "solo.toml").write_text(
-            '[versions."1.0.0"]\n'
-            'tarball_url = "https://packages.rustyfi.invalid/solo-1.0.0.tar.gz"\n'
-            f'sha256 = "{"a" * 64}"\n',
+        solo = empty_work / "rustyfi-repo" / "packages" / "satysfi-solo" / "satysfi-solo.1.0.0"
+        solo.mkdir(parents=True)
+        (solo / "opam").write_text(
+            'opam-version: "2.0"\n'
+            'synopsis: "the only package this source has"\n'
+            "url {\n"
+            '  src: "https://packages.rustyfi.invalid/solo-1.0.0.tar.gz"\n'
+            f'  checksum: [ "sha256={"a" * 64}" ]\n'
+            "}\n",
             encoding="utf-8",
         )
         out2 = tmpdir / "out-missing"
@@ -1386,11 +1432,24 @@ def cmd_selftest(args, log) -> int:
             '  checksum: [ "md5=0123456789abcdef0123456789abcdef" ]\n}\n',
             encoding="utf-8",
         )
-        native_pkgs = bad_work / "rustyfi-repo" / "packages"
-        native_pkgs.mkdir(parents=True)
-        (native_pkgs / "broken.toml").write_text("this is not toml =\n", encoding="utf-8")
-        (native_pkgs / "nodigest.toml").write_text(
-            '[versions."1.0.0"]\ntarball_url = "https://packages.rustyfi.invalid/x.tar.gz"\n',
+        # The same two failure shapes, in rustyfi's own repository — which now
+        # uses the opam layout, so these are opam-shaped: an entry naming no
+        # archive at all, and one whose version directory does not match its
+        # package directory (opam keys the release by that directory, so the
+        # mismatch files it under a package it does not name).
+        own_pkgs = bad_work / "rustyfi-repo" / "packages"
+        nourl = own_pkgs / "satysfi-nourl" / "satysfi-nourl.1.0.0"
+        nourl.mkdir(parents=True)
+        (nourl / "opam").write_text(
+            'opam-version: "2.0"\nsynopsis: "names no archive"\n', encoding="utf-8"
+        )
+        misfiled = own_pkgs / "satysfi-misfiled" / "wrong-name.1.0.0"
+        misfiled.mkdir(parents=True)
+        (misfiled / "opam").write_text(
+            'opam-version: "2.0"\nurl {\n'
+            '  src: "https://packages.rustyfi.invalid/m.tar.gz"\n'
+            f'  checksum: [ "sha256={"b" * 64}" ]\n'
+            "}\n",
             encoding="utf-8",
         )
         out4 = tmpdir / "out-bad"
@@ -1408,12 +1467,27 @@ def cmd_selftest(args, log) -> int:
         )
         info4 = json.loads((out4 / "build-info.json").read_text(encoding="utf-8"))
         skipped = [s for src in info4["sources"] for s in src["skipped"]]
+        # Every shape the configured sources can drop, reported. Both sources
+        # are opam-shaped now, so there is no "not valid TOML" case to expect:
+        # rustyfi's own repository moved to Satyrographos' layout.
+        for shape in (
+            "unsafe package name",
+            "no sha256/sha512",
+            "no downloadable url block",
+            "version directory is not named",
+        ):
+            c.check(
+                f"a drop is reported in build-info.json: {shape}",
+                any(shape in s for s in skipped),
+                f"{skipped}",
+            )
+        # The misfiled entry must not merely be reported — it must not be
+        # PUBLISHED. Before this was refused, a version directory that did not
+        # name its own package was published at an invented version (the whole
+        # directory name), which a client would then be asked to pin.
         c.check(
-            "every drop is reported in build-info.json",
-            any("unsafe package name" in s for s in skipped)
-            and any("no sha256/sha512" in s for s in skipped)
-            and any("not valid TOML" in s for s in skipped),
-            f"{skipped}",
+            "a misfiled version directory publishes nothing",
+            not (out4 / "packages" / "misfiled.toml").exists(),
         )
 
         # --- 5. what an unreachable remote is REPORTED as -------------------

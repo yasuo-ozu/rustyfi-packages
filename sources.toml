@@ -10,20 +10,37 @@
 # publishing an index missing every package it carries. An optional one is
 # skipped, named in `build-info.json`, and flagged on the generated page.
 
-# rustyfi's own repository: the same `packages/<name>.toml` shape this index
-# publishes. It wins collisions because it is the port's own curated entry —
-# it can pin a rustyfi-ready archive and declare `dependencies` in the
-# solver's own constraint syntax, neither of which survives the opam
-# translation. It does not exist yet, hence the empty url: the run reports it
-# as unavailable and publishes the Satyrographos half.
+# rustyfi's own curated repository. It wins collisions because its entries are
+# the port's own: they pin the same archive Satyrographos does, and add the
+# `sha256` the opam translation drops (the client reads `sha256=` first and
+# falls back to `sha512=`).
 #
-# Point it somewhere with either the workflow's `native_repo_url` input or
+# `kind = "opam"`, NOT "native": this repository used to carry rustyfi's own
+# `packages/<name>.toml`, and now uses Satyrographos' exact
+# `packages/<id>/<id>.<version>/opam` layout, so an entry in it is installable
+# by real Satyrographos too. Reading it as "native" would find no
+# `packages/*.toml` at all and contribute nothing — silently, since this source
+# is optional. `strip_prefix` follows for the same reason it does below: the
+# directories are keyed by the opam id `satysfi-xpath`, and the index has to be
+# keyed by the name a document types.
+#
+# The cost of that layout change is recorded in the repository's own README:
+# opam's `depends:` is deliberately not translated here, so a dependency edge
+# an entry declares does not reach a client. Nothing else was lost.
+#
+# `required = false` while the repository is young: if it cannot be cloned the
+# run still publishes the Satyrographos half and flags this source on the page,
+# rather than shipping no index at all.
+#
+# Override for a one-off run with the workflow's `native_repo_url` input or
 #     tools/rustyfi_index.py fetch --source-url rustyfi-repo=https://…
 [[source]]
 id = "rustyfi-repo"
-kind = "native"
-title = "rustyfi-repo"
-url = ""
+kind = "opam"
+title = "yasuo-ozu/rustyfi-repo"
+url = "https://github.com/yasuo-ozu/rustyfi-repo"
+homepage = "https://github.com/yasuo-ozu/rustyfi-repo"
+strip_prefix = "satysfi-"
 priority = 10
 required = false
 
