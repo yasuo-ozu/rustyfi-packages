@@ -11,6 +11,21 @@
 name: index
 
 on:
+  # The cron alone would mean a change to the generator, `sources.toml` or the
+  # fixtures sits undeployed for up to a day, with `main` and the live site
+  # disagreeing the whole time.
+  #
+  # Stated as an exclusion rather than a `paths:` allowlist, because almost
+  # everything here IS the site: the generator, its configuration, and the
+  # fixtures the deploy-gating selftest runs against. An allowlist fails in the
+  # dangerous direction — a new input added later would quietly stop deploying
+  # until someone noticed the omission — whereas an over-broad trigger costs one
+  # ~20s run that republishes the same bytes.
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - ".gitignore"
   # 04:17 UTC daily. Off the hour because GitHub's scheduler queues the
   # top-of-hour slots hardest, and this job has no deadline.
   schedule:
