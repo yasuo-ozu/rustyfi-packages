@@ -91,6 +91,10 @@ jobs:
           NATIVE_REPO_URL: ${{ inputs.native_repo_url }}
           BASE_URL: ${{ steps.pages.outputs.base_url }}
           ALLOW_MISSING: ${{ inputs.allow_missing }}
+          # Read-only, and only used to list each upstream repository's files
+          # at its released tag, looking for a rendered manual to link. Absent
+          # or rate-limited, the build still succeeds with no manual links.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           extra=""
           if [ "${ALLOW_MISSING}" = "true" ]; then extra="--allow-missing"; fi

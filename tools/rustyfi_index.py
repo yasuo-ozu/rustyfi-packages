@@ -43,6 +43,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 
 if sys.version_info < (3, 11):
     # Said here rather than letting `import tomllib` raise: the requirement is
@@ -190,6 +193,16 @@ class Package:
     author: str | None = None
     opam_package: str | None = None
     homepage: str | None = None
+    # Human-facing metadata, read from the newest version's opam. Each is
+    # optional because upstream declares them inconsistently, and an absent
+    # field is shown as absent rather than guessed at.
+    license: str | None = None
+    bug_reports: str | None = None
+    dev_repo: str | None = None
+    # A link to the manual as a PDF in the upstream repository, when one can be
+    # found at the released tag. Discovered, never declared: opam has a `doc:`
+    # field but the Satyrographos corpus does not use it.
+    rendered_doc: str | None = None
     releases: dict[str, Release] = field(default_factory=dict)
     source_ids: list[str] = field(default_factory=list)
 
@@ -584,6 +597,12 @@ def read_opam_source(src: Source, root: Path, log) -> SourceResult:
             pkg.description = opam_field(text, "synopsis:")
             pkg.homepage = opam_field(text, "homepage:")
             pkg.author = opam_authors(text)
+            # `license:` takes opam's list form too (dual-licensed packages),
+            # so it goes through the same reader `authors:` does.
+            licenses = [v.strip() for v in opam_field_values(text, "license:") if v.strip()]
+            pkg.license = ", ".join(licenses) if licenses else None
+            pkg.bug_reports = opam_field(text, "bug-reports:")
+            pkg.dev_repo = opam_field(text, "dev-repo:")
         result.packages[pkg.name] = pkg
     log(
         f"build  {src.id}: {len(result.packages)} package(s), "
@@ -713,6 +732,12 @@ def merge(results: list[SourceResult], log) -> dict[str, Package]:
                 existing.homepage = pkg.homepage
             if existing.opam_package is None:
                 existing.opam_package = pkg.opam_package
+            if existing.license is None:
+                existing.license = pkg.license
+            if existing.bug_reports is None:
+                existing.bug_reports = pkg.bug_reports
+            if existing.dev_repo is None:
+                existing.dev_repo = pkg.dev_repo
     return merged
 
 
@@ -737,6 +762,8 @@ def package_toml(pkg: Package) -> str:
         lines.append(f"description = {toml_string(pkg.description)}")
     if pkg.author:
         lines.append(f"author = {toml_string(pkg.author)}")
+    if pkg.license:
+        lines.append(f"license = {toml_string(pkg.license)}")
     if pkg.homepage:
         lines.append(f"homepage = {toml_string(pkg.homepage)}")
     if pkg.opam_package and pkg.opam_package != pkg.name:
@@ -850,6 +877,13 @@ th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(-
 th { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 td.v { white-space: nowrap; color: var(--muted); }
 p.byline { color: var(--muted); font-size: .9rem; margin: -.4rem 0 .8rem; }
+dl.meta {
+  display: grid; grid-template-columns: max-content 1fr; gap: .3rem .9rem;
+  margin: .9rem 0 1.2rem; font-size: .92rem; align-items: baseline;
+}
+@media (max-width: 560px) { dl.meta { grid-template-columns: 1fr; gap: .1rem .9rem; } }
+dl.meta dt { color: var(--muted); }
+dl.meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .tag { display: inline-block; font-size: .72rem; padding: .05rem .4rem; border: 1px solid var(--line);
        border-radius: 999px; color: var(--muted); }
 footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line);
@@ -970,21 +1004,59 @@ filter.addEventListener('input', () => {{
                 f'<td><a href="{html.escape(release.tarball_url)}">tarball</a><br>{digest}</td>'
                 f'<td class="v"><span class="tag">{html.escape(release.source_id)}</span></td></tr>'
             )
-        extra = ""
-        if pkg.opam_package and pkg.opam_package != name:
-            extra = (
-                "<p>Published on the Satyrographos repository as "
-                f"<code>{html.escape(pkg.opam_package)}</code>; install it here under the "
-                f"library name <code>{html.escape(name)}</code>.</p>"
-            )
-        home = ""
-        if pkg.homepage:
-            home = f'<p><a href="{html.escape(pkg.homepage)}">{html.escape(pkg.homepage)}</a></p>'
         # No line at all when upstream declared no `authors:` — see
         # `opam_authors` for why the maintainer is not shown here instead.
         byline = ""
         if pkg.author:
             byline = f'<p class="byline">Author: {html.escape(pkg.author)}</p>'
+
+        # Everything upstream declared about the package. Each row is omitted
+        # entirely when it declared nothing: an empty "Licence" row would read
+        # as "this package has no licence", which is a different claim from
+        # "upstream did not say".
+        def link_row(label: str, url: str | None) -> str:
+            if not url:
+                return ""
+            safe = html.escape(url)
+            return f'<dt>{label}</dt><dd><a href="{safe}">{safe}</a></dd>'
+
+        rows = ""
+        if pkg.license:
+            rows += f"<dt>Licence</dt><dd>{html.escape(pkg.license)}</dd>"
+        rows += link_row("Homepage", pkg.homepage)
+        rows += link_row("Bug tracker", pkg.bug_reports)
+        # `dev-repo:` is a VCS url (`git+https://…`), not a page to click, so it
+        # is shown as text with its scheme prefix intact.
+        if pkg.dev_repo:
+            rows += f"<dt>Source</dt><dd><code>{html.escape(pkg.dev_repo)}</code></dd>"
+        if pkg.opam_package and pkg.opam_package != name:
+            rows += (
+                f"<dt>OPAM package</dt><dd><code>{html.escape(pkg.opam_package)}</code>"
+                f" — installed here as <code>{html.escape(name)}</code></dd>"
+            )
+        # Satyrographos publishes a manual as a SEPARATE `<name>-doc` package
+        # that builds the PDF at install time, so a reader looking for the
+        # documentation finds only the library unless the pair is linked. Both
+        # directions, because either page can be the one you landed on.
+        doc_name = f"{name}-doc"
+        if doc_name in packages:
+            rows += (
+                f'<dt>Documentation</dt><dd><a href="{html.escape(doc_name)}.html">'
+                f"{html.escape(doc_name)}</a> — installing it builds the manual</dd>"
+            )
+        if name.endswith("-doc") and name[: -len("-doc")] in packages:
+            base = name[: -len("-doc")]
+            rows += (
+                f'<dt>Documents</dt><dd><a href="{html.escape(base)}.html">'
+                f"{html.escape(base)}</a></dd>"
+            )
+        if pkg.rendered_doc:
+            rows += (
+                f'<dt>Rendered manual</dt><dd><a href="{html.escape(pkg.rendered_doc)}">'
+                "PDF, as published upstream</a></dd>"
+            )
+        home = f'<dl class="meta">{rows}</dl>' if rows else ""
+        extra = ""
         body = f"""<p><a href="../index.html">&larr; all packages</a></p>
 <h1>{html.escape(name)}</h1>
 <p class="lede">{html.escape(pkg.description or "No description.")}</p>
@@ -1067,6 +1139,139 @@ def collect(sources: list[Source], work: Path, log) -> list[SourceResult]:
     return results
 
 
+# ---------------------------------------------------------------------------
+# the rendered manual
+# ---------------------------------------------------------------------------
+
+# PDFs that are not the manual. `__test__/__pdf_snapshots__/…` is a real
+# example from `satysfi-base` and `satysfi-arrows`: presenting a regression
+# snapshot as "the rendered manual" would be worse than presenting nothing, so
+# these are excluded before anything is ranked.
+_NOT_A_MANUAL = re.compile(
+    r"(^|/)(__test__|__pdf_snapshots__|tests?|snapshots?|examples?)(/|$)", re.I
+)
+
+
+def github_slug(url: str | None) -> str | None:
+    """`owner/repo` from a GitHub URL, or None for anything else."""
+    if not url or "github.com/" not in url:
+        return None
+    parts = [p for p in url.split("github.com/", 1)[1].split("/") if p]
+    if len(parts) < 2:
+        return None
+    return f"{parts[0]}/{parts[1].removesuffix('.git')}"
+
+
+def release_tag(tarball_url: str) -> str | None:
+    """The git tag a GitHub archive URL names.
+
+    Both shapes occur in this corpus: `/archive/v1.2.3.tar.gz` and
+    `/archive/refs/tags/v1.2.3.tar.gz`.
+    """
+    if "/archive/" not in tarball_url:
+        return None
+    tail = tarball_url.split("/archive/", 1)[1].removeprefix("refs/tags/")
+    for ext in (".tar.gz", ".tgz", ".zip"):
+        if tail.endswith(ext):
+            return tail[: -len(ext)]
+    return None
+
+
+def pick_manual(paths: list[str], name: str) -> str | None:
+    """The most manual-like PDF among `paths`, or None if none qualifies."""
+    cands = [
+        p for p in paths if p.lower().endswith(".pdf") and not _NOT_A_MANUAL.search(p)
+    ]
+    if not cands:
+        return None
+
+    def score(path: str) -> tuple:
+        low = path.lower()
+        stem = low.rsplit("/", 1)[-1][: -len(".pdf")]
+        return (
+            0 if low.startswith(("doc/", "docs/")) else 1,
+            0 if stem in (name, f"{name}-doc", "manual", "main") else 1,
+            path.count("/"),
+            len(path),
+        )
+
+    return sorted(cands, key=score)[0]
+
+
+def github_tree(slug: str, tag: str, token: str, log) -> list[str] | None:
+    api = (
+        f"https://api.github.com/repos/{slug}/git/trees/"
+        f"{urllib.parse.quote(tag, safe='')}?recursive=1"
+    )
+    req = urllib.request.Request(
+        api,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "rustyfi-packages",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as fh:
+            data = json.loads(fh.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - reported, never fatal
+        log(f"docs   {slug}@{tag}: {exc}")
+        return None
+    return [e.get("path", "") for e in data.get("tree", []) or []]
+
+
+def discover_rendered_docs(packages: dict, work: Path, log) -> None:
+    """Fill in `Package.rendered_doc` by looking for a manual in each upstream
+    repository, at the tag the newest published version names.
+
+    Best effort, and deliberately so: it needs a token and a network, it is not
+    what this index is for, and a package without a link simply shows none. The
+    result is cached in `<work>/rendered-docs.json` keyed by `name@tag`, so a
+    rebuild re-probes only packages that have released since.
+    """
+    cache_path = work / "rendered-docs.json"
+    cache: dict[str, str | None] = {}
+    if cache_path.is_file():
+        try:
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            cache = {}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    trees: dict[str, list[str] | None] = {}
+    probed = hits = 0
+    for name, pkg in sorted(packages.items()):
+        latest = pkg.latest()
+        slug = github_slug(pkg.homepage)
+        tag = release_tag(latest.tarball_url) if latest else None
+        if not slug or not tag:
+            continue
+        key = f"{name}@{tag}"
+        if key in cache:
+            pkg.rendered_doc = cache[key]
+            hits += 1 if cache[key] else 0
+            continue
+        if not token:
+            continue
+        # One API call per (repo, tag), not per package: `xpath` and `xpath-gr`
+        # ship from the same archive.
+        tree_key = f"{slug}@{tag}"
+        if tree_key not in trees:
+            trees[tree_key] = github_tree(slug, tag, token, log)
+            probed += 1
+        paths = trees[tree_key]
+        found = pick_manual(paths, name) if paths else None
+        url = f"https://github.com/{slug}/blob/{tag}/{found}" if found else None
+        cache[key] = url
+        pkg.rendered_doc = url
+        hits += 1 if url else 0
+    if not token and not cache:
+        log("docs   no GITHUB_TOKEN and no cache; rendered-manual links skipped")
+    else:
+        log(f"docs   {hits} manual link(s), {probed} repository listing(s) fetched")
+    work.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
+
+
 def cmd_build(args, log) -> int:
     sources = load_sources(Path(args.config), parse_url_overrides(args.source_url))
     if args.only:
@@ -1085,6 +1290,8 @@ def cmd_build(args, log) -> int:
         return 1
 
     packages = merge(results, log)
+    if not getattr(args, "no_doc_links", False):
+        discover_rendered_docs(packages, work, log)
     if not packages and not args.allow_empty:
         log("build: refusing to publish an empty index - pass --allow-empty to override")
         return 1
@@ -1166,6 +1373,7 @@ def build_into(here: Path, work: Path, out: Path, log, only: list[str] | None = 
         allow_empty=False,
         source_url=None,
         only=only,
+        no_doc_links=True,
     )
     return cmd_build(args, log)
 
@@ -1190,7 +1398,7 @@ def cmd_selftest(args, log) -> int:
         c.equal(
             "emitted package set",
             names,
-            ["dist", "easytable", "hello-rustyfi", "xpath"],
+            ["dist", "easytable", "easytable-doc", "hello-rustyfi", "xpath"],
         )
         # The whole point of `strip_prefix`: a user types the library name.
         c.check("opam id is inverted", not (pkgs / "satysfi-xpath.toml").exists())
@@ -1315,9 +1523,9 @@ def cmd_selftest(args, log) -> int:
                 )
 
         info = json.loads((out / "build-info.json").read_text(encoding="utf-8"))
-        c.equal("build-info counts the packages", info["package_count"], 4)
+        c.equal("build-info counts the packages", info["package_count"], 5)
         listing = json.loads((out / "index.json").read_text(encoding="utf-8"))
-        c.equal("index.json lists the same packages", len(listing["packages"]), 4)
+        c.equal("index.json lists the same packages", len(listing["packages"]), 5)
         c.check(
             "the latest version is natural-ordered, not lexical",
             [p["version"] for p in listing["packages"] if p["name"] == "easytable"] == ["1.1.2"],
@@ -1335,6 +1543,44 @@ def cmd_selftest(args, log) -> int:
         c.check(
             "the package page shows the author, escaped",
             "Author: Shinichi Mogami &lt;mogassy@yahoo.co.jp&gt;" in easytable_html,
+        )
+        # The metadata upstream declared, each shown only when declared.
+        c.check("the page shows the licence", "<dt>Licence</dt><dd>MIT</dd>" in easytable_html)
+        c.check(
+            "the page links the bug tracker",
+            "https://github.com/monaqa/satysfi-easytable/issues" in easytable_html,
+        )
+        c.check(
+            "the page shows the dev-repo as text, not a link",
+            "<dd><code>git+https://github.com/monaqa/satysfi-easytable.git</code></dd>"
+            in easytable_html,
+        )
+        # The `<name>` / `<name>-doc` pairing, both directions.
+        c.check(
+            "a library links its documentation package",
+            'href="easytable-doc.html"' in easytable_html,
+        )
+        doc_html = (out / "package" / "easytable-doc.html").read_text(encoding="utf-8")
+        c.check("a doc package links back to its library", 'href="easytable.html"' in doc_html)
+        # A package that declared none of it must show no empty rows, which
+        # would read as "this package has no licence" rather than "upstream did
+        # not say".
+        # Two different omissions, so neither check can pass for the wrong
+        # reason: `hello-rustyfi` declares a licence but no bug tracker, and
+        # `dist` declares a bug tracker but no licence.
+        hello_html = (out / "package" / "hello-rustyfi.html").read_text(encoding="utf-8")
+        c.check(
+            "an undeclared bug tracker shows no row",
+            "<dt>Bug tracker</dt>" not in hello_html and "<dt>Licence</dt>" in hello_html,
+        )
+        dist_html = (out / "package" / "dist.html").read_text(encoding="utf-8")
+        c.check(
+            "an undeclared licence shows no row",
+            "<dt>Licence</dt>" not in dist_html and "<dt>Bug tracker</dt>" in dist_html,
+        )
+        c.check(
+            "no rendered-manual link without a lookup",
+            "<dt>Rendered manual</dt>" not in easytable_html,
         )
         index_html = (out / "index.html").read_text(encoding="utf-8")
         c.check(
@@ -1533,6 +1779,48 @@ def cmd_selftest(args, log) -> int:
             "Ada, Grace",
         )
         c.equal("a list on one line", opam_authors('authors: [ "Ada" "Grace" ]\n'), "Ada, Grace")
+
+        # --- the rendered-manual lookup, as pure functions -------------------
+        print("finding a package's rendered manual")
+        c.equal("a slug from an https url", github_slug("https://github.com/monaqa/x"), "monaqa/x")
+        c.equal("a .git suffix is dropped", github_slug("https://github.com/a/b.git"), "a/b")
+        c.equal("a deep url still yields the repo", github_slug("https://github.com/a/b/tree/v1"), "a/b")
+        c.equal("a non-GitHub homepage has no slug", github_slug("https://example.org/x"), None)
+        c.equal("no homepage at all", github_slug(None), None)
+
+        c.equal("a plain archive tag", release_tag("https://x/archive/v1.2.3.tar.gz"), "v1.2.3")
+        c.equal(
+            "the refs/tags form",
+            release_tag("https://x/archive/refs/tags/v0.1.0.tar.gz"),
+            "v0.1.0",
+        )
+        c.equal("a tag with no v prefix", release_tag("https://x/archive/1.0.0.tar.gz"), "1.0.0")
+        c.equal("not an archive url", release_tag("https://x/releases/download/a.tar.gz"), None)
+
+        # The failure that matters: `satysfi-base` and `satysfi-arrows` commit
+        # regression-test PDFs, and presenting one as "the rendered manual"
+        # would be worse than presenting nothing.
+        c.equal(
+            "a test snapshot is never taken for a manual",
+            pick_manual(["__test__/__pdf_snapshots__/regression-1.pdf"], "base"),
+            None,
+        )
+        c.equal(
+            "the doc/ manual wins over anything else",
+            pick_manual(["misc/old.pdf", "doc/manual.pdf"], "algorithm"),
+            "doc/manual.pdf",
+        )
+        c.equal(
+            "a manual named after the package wins",
+            pick_manual(["doc/other.pdf", "doc/azmath.pdf"], "azmath"),
+            "doc/azmath.pdf",
+        )
+        c.equal("no PDFs at all", pick_manual(["src/x.satyh", "README.md"], "x"), None)
+        c.equal(
+            "a snapshot is skipped even when it is the only PDF under doc/",
+            pick_manual(["doc/tests/snap.pdf"], "x"),
+            None,
+        )
         c.equal("no authors: field at all", opam_authors('synopsis: "x"\n'), None)
         c.equal("an empty list", opam_authors("authors: [\n]\n"), None)
         # A bracket inside a name would end a naive scan mid-list, dropping
@@ -1599,6 +1887,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     build.add_argument(
         "--allow-missing", action="store_true", help="publish even if a required source is missing"
+    )
+    build.add_argument(
+        "--no-doc-links",
+        action="store_true",
+        help="skip the GitHub lookup for each package's rendered manual",
     )
     build.add_argument(
         "--allow-empty", action="store_true", help="publish even if no package survived"
