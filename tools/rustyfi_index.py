@@ -21,6 +21,12 @@ holding an optional `description` plus `[versions."<v>"]` tables carrying
 `kind = "sparse"` GETs exactly `<base>/packages/<name>.toml`, one package at a
 time, so that path is a contract and not a layout preference.
 
+Keys that reader does not model — `author`, `homepage`, `opam-package`, and
+`source` on each version — ride along for the site and for provenance. Safe
+because `registry.rs`'s `PackageIndex`/`VersionEntry` declare no
+`deny_unknown_fields`: serde ignores what it was not asked about. Adding a key
+those structs DO name would be a different matter, and is not what happens here.
+
 Standard library only (`tomllib` needs Python 3.11): the repository this script
 lives in is published on its own and must not carry a dependency install into
 the cron that regenerates it.
@@ -181,6 +187,7 @@ class Release:
 class Package:
     name: str
     description: str | None = None
+    author: str | None = None
     opam_package: str | None = None
     homepage: str | None = None
     releases: dict[str, Release] = field(default_factory=dict)
@@ -334,20 +341,94 @@ def cmd_fetch(args, log) -> int:
 
 def opam_field(text: str, name: str) -> str | None:
     """The first `name: "…"` value at the top level of an opam file."""
-    for line in text.splitlines():
+    values = opam_field_values(text, name)
+    return values[0] if values else None
+
+
+def opam_field_values(text: str, name: str) -> list[str]:
+    """Every string of the first top-level `name:` field.
+
+    opam spells a list-valued field two ways and the repository uses both:
+    `authors: "A"` and `authors: [ "A" "B" ]`, the latter usually spanning
+    lines. A reader that only looks at the field's own line returns NOTHING for
+    the second, silently — which is how a package would quietly lose its
+    authorship rather than fail visibly. `startswith` keeps the match at column
+    zero, so a `checksum:` nested inside a `url { … }` block is never mistaken
+    for a top-level field of the same name.
+    """
+    offset = 0
+    for line in text.splitlines(keepends=True):
         if line.startswith(name):
+            tail = text[offset + len(name):]
+            if tail.lstrip().startswith("["):
+                block = opam_bracket_block(tail)
+                if block is not None:
+                    return opam_strings(block)
             value = opam_string(line[len(name):])
             if value is not None:
-                return value
+                return [value]
+        offset += len(line)
+    return []
+
+
+def opam_bracket_block(text: str) -> str | None:
+    """The inside of the first `[ … ]`, bracket-counted and quote-aware.
+
+    Counted rather than "up to the first `]`" for the same reason
+    `opam_url_block` counts braces, and strings are skipped whole so a bracket
+    inside an author's name cannot close the list early.
+    """
+    start = text.find("[")
+    if start < 0:
+        return None
+    depth = 0
+    i = start
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            found = opam_string_at(text, i)
+            if found is None:
+                return None
+            i = found[1]
+            continue
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1: i]
+        i += 1
     return None
 
 
+def opam_strings(text: str) -> list[str]:
+    """Every `"…"` in `text`, in order."""
+    out: list[str] = []
+    i = 0
+    while True:
+        found = opam_string_at(text, i)
+        if found is None:
+            return out
+        value, i = found
+        out.append(value)
+
+
 def opam_string(text: str) -> str | None:
-    start = text.find('"')
-    if start < 0:
+    found = opam_string_at(text)
+    return found[0] if found else None
+
+
+def opam_string_at(text: str, start: int = 0) -> tuple[str, int] | None:
+    """The first `"…"` at or after `start`, as `(value, index just past it)`.
+
+    The end offset is what lets a caller keep scanning; it cannot be derived
+    from the value's length, because an escape shrinks on decoding.
+    """
+    open_at = text.find('"', start)
+    if open_at < 0:
         return None
     out = []
-    i = start + 1
+    i = open_at + 1
     while i < len(text):
         c = text[i]
         if c == "\\" and i + 1 < len(text):
@@ -356,10 +437,25 @@ def opam_string(text: str) -> str | None:
             i += 2
             continue
         if c == '"':
-            return "".join(out)
+            return "".join(out), i + 1
         out.append(c)
         i += 1
     return None
+
+
+def opam_authors(text: str) -> str | None:
+    """`authors:` as one display string, or `None` when the file declares none.
+
+    Deliberately NOT backfilled from `maintainer:`. The two fields name
+    different roles — `satysfi-dist` is authored by `gfngfn` and maintained by
+    the repository's own curator — so printing a maintainer under a heading
+    that says "author" would attribute a package to someone who did not write
+    it, and a consumer of this index has no way to tell which role it got. An
+    absent `author` key says "upstream did not declare one", which is true;
+    surfacing maintainership honestly would take its own `maintainer` field.
+    """
+    values = [v.strip() for v in opam_field_values(text, "authors:") if v.strip()]
+    return ", ".join(values) or None
 
 
 def opam_url_block(text: str) -> tuple[str, str | None, str | None] | None:
@@ -462,7 +558,7 @@ def read_opam_source(src: Source, root: Path, log) -> SourceResult:
         if not pkg.releases:
             result.skipped.append(f"{opam_id}: no installable version")
             continue
-        # Description/homepage of the NEWEST installable version, not of
+        # Description/homepage/author of the NEWEST installable version, not of
         # whichever directory the walk happened to see last.
         newest = pkg.latest()
         assert newest is not None
@@ -471,6 +567,7 @@ def read_opam_source(src: Source, root: Path, log) -> SourceResult:
             text = newest_opam.read_text(encoding="utf-8", errors="replace")
             pkg.description = opam_field(text, "synopsis:")
             pkg.homepage = opam_field(text, "homepage:")
+            pkg.author = opam_authors(text)
         result.packages[pkg.name] = pkg
     log(
         f"build  {src.id}: {len(result.packages)} package(s), "
@@ -511,6 +608,7 @@ def read_native_source(src: Source, root: Path, log) -> SourceResult:
         pkg = Package(
             name=name,
             description=str_or_none(data.get("description")),
+            author=str_or_none(data.get("author")),
             homepage=str_or_none(data.get("homepage")),
             source_ids=[src.id],
         )
@@ -593,6 +691,8 @@ def merge(results: list[SourceResult], log) -> dict[str, Package]:
                 existing.releases[version] = release
             if existing.description is None:
                 existing.description = pkg.description
+            if existing.author is None:
+                existing.author = pkg.author
             if existing.homepage is None:
                 existing.homepage = pkg.homepage
             if existing.opam_package is None:
@@ -619,6 +719,8 @@ def package_toml(pkg: Package) -> str:
     ]
     if pkg.description:
         lines.append(f"description = {toml_string(pkg.description)}")
+    if pkg.author:
+        lines.append(f"author = {toml_string(pkg.author)}")
     if pkg.homepage:
         lines.append(f"homepage = {toml_string(pkg.homepage)}")
     if pkg.opam_package and pkg.opam_package != pkg.name:
@@ -674,6 +776,7 @@ def write_listing(packages: dict[str, Package], out: Path, meta: dict) -> None:
             {
                 "name": name,
                 "description": pkg.description,
+                "author": pkg.author,
                 "version": latest.version if latest else "",
                 "versions": sorted(pkg.releases, key=version_key, reverse=True),
                 "sources": pkg.source_ids,
@@ -696,6 +799,8 @@ def write_listing(packages: dict[str, Package], out: Path, meta: dict) -> None:
         lines.append(f"version = {toml_string(row['version'])}")
         if row["description"]:
             lines.append(f"description = {toml_string(row['description'])}")
+        if row["author"]:
+            lines.append(f"author = {toml_string(row['author'])}")
     text = "\n".join(lines) + "\n"
     tomllib.loads(text)
     (out / "index.toml").write_text(text, encoding="utf-8")
@@ -728,6 +833,8 @@ th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(-
          vertical-align: top; }
 th { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 td.v { white-space: nowrap; color: var(--muted); }
+td.who { color: var(--muted); font-size: .86rem; }
+p.byline { color: var(--muted); font-size: .9rem; margin: -.4rem 0 .8rem; }
 .tag { display: inline-block; font-size: .72rem; padding: .05rem .4rem; border: 1px solid var(--line);
        border-radius: 999px; color: var(--muted); }
 footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line);
@@ -766,10 +873,13 @@ def write_site(packages: dict[str, Package], results: list[SourceResult], out: P
     for name, pkg in sorted(packages.items()):
         latest = pkg.latest()
         desc = html.escape(pkg.description or "")
+        who = html.escape(pkg.author or "")
         rows.append(
-            f'<tr data-name="{html.escape(name)}" data-desc="{desc.lower()}">'
+            f'<tr data-name="{html.escape(name)}" data-desc="{desc.lower()}" '
+            f'data-author="{who.lower()}">'
             f'<td><a href="package/{html.escape(name)}.html">{html.escape(name)}</a></td>'
             f'<td class="v">{html.escape(latest.version if latest else "")}</td>'
+            f'<td class="who">{who}</td>'
             f"<td>{desc}</td></tr>"
         )
 
@@ -808,8 +918,8 @@ kind = "sparse"</code></pre>
 A sparse index has no listing endpoint, so <code>rustyfi search</code> cannot
 enumerate it — filter the table below instead.</p>
 <h2>Packages</h2>
-<input type="search" id="filter" placeholder="Filter by name or description…" autocomplete="off">
-<div class="wrap"><table><thead><tr><th>Package</th><th>Latest</th><th>Description</th></tr></thead>
+<input type="search" id="filter" placeholder="Filter by name, author or description…" autocomplete="off">
+<div class="wrap"><table><thead><tr><th>Package</th><th>Latest</th><th>Author</th><th>Description</th></tr></thead>
 <tbody id="rows">{''.join(rows)}</tbody></table></div>
 <h2>Sources</h2>
 <div class="wrap"><table><thead><tr><th>Id</th><th>Repository</th><th>Status</th><th>Packages</th></tr></thead>
@@ -822,7 +932,8 @@ const filter = document.getElementById('filter');
 filter.addEventListener('input', () => {{
   const q = filter.value.trim().toLowerCase();
   for (const row of document.getElementById('rows').children) {{
-    const hit = !q || row.dataset.name.includes(q) || row.dataset.desc.includes(q);
+    const hit = !q || row.dataset.name.includes(q) || row.dataset.desc.includes(q)
+                   || row.dataset.author.includes(q);
     row.style.display = hit ? '' : 'none';
   }}
 }});
@@ -855,10 +966,15 @@ filter.addEventListener('input', () => {{
         home = ""
         if pkg.homepage:
             home = f'<p><a href="{html.escape(pkg.homepage)}">{html.escape(pkg.homepage)}</a></p>'
+        # No line at all when upstream declared no `authors:` — see
+        # `opam_authors` for why the maintainer is not shown here instead.
+        byline = ""
+        if pkg.author:
+            byline = f'<p class="byline">Author: {html.escape(pkg.author)}</p>'
         body = f"""<p><a href="../index.html">&larr; all packages</a></p>
 <h1>{html.escape(name)}</h1>
 <p class="lede">{html.escape(pkg.description or "No description.")}</p>
-{home}{extra}
+{byline}{home}{extra}
 <pre><code>rustyfi install {html.escape(name)}</code></pre>
 <h2>Versions</h2>
 <div class="wrap"><table><thead><tr><th>Version</th><th>Source archive</th><th>From</th></tr></thead>
@@ -1090,6 +1206,20 @@ def cmd_selftest(args, log) -> int:
         # …but a field only the loser has is still filled in, which is how the
         # generated page can say which opam id a library is published under.
         c.equal("the opam id survives the merge", xpath["opam-package"], "satysfi-xpath")
+        # The author takes that same fill-from-the-loser path. Asserting the
+        # native fixture declares none keeps this from passing vacuously if
+        # someone adds one to it later.
+        native_xpath = tomllib.loads(
+            (here / "fixtures" / "rustyfi-repo" / "packages" / "xpath.toml").read_text(
+                encoding="utf-8"
+            )
+        )
+        c.check("the winning xpath entry declares no author", "author" not in native_xpath)
+        c.equal(
+            "the author is filled in from the losing source",
+            xpath["author"],
+            "Yasuo Ozu <yasuo@ozu.email>",
+        )
 
         # Precedence at VERSION level: both sources publish xpath 0.2.0, and
         # `rustyfi-repo` has the lower `priority` number, so its entry wins.
@@ -1105,15 +1235,29 @@ def cmd_selftest(args, log) -> int:
         # which a client can download.
         dist = tomllib.loads((pkgs / "dist.toml").read_text(encoding="utf-8"))
         c.equal("dist keeps only downloadable versions", sorted(dist["versions"]), ["0.0.7"])
+        # The two shapes opam writes `authors:` in, both real in this
+        # repository: dist's spans lines inside brackets, easytable's is a bare
+        # string on the field's own line.
+        c.equal("a bracketed authors: list is read", dist["author"], "gfngfn")
 
         easytable = tomllib.loads((pkgs / "easytable.toml").read_text(encoding="utf-8"))
         c.equal("easytable versions", sorted(easytable["versions"]), ["1.0.0", "1.1.2"])
+        c.equal(
+            "a bare-string authors: is read",
+            easytable["author"],
+            "Shinichi Mogami <mogassy@yahoo.co.jp>",
+        )
 
         hello = tomllib.loads((pkgs / "hello-rustyfi.toml").read_text(encoding="utf-8"))
         c.equal(
             "a native entry keeps its dependencies",
             hello["versions"]["0.1.0"]["dependencies"],
             {"xpath": "^0.3.0"},
+        )
+        c.equal(
+            "a native entry's own author is published",
+            hello["author"],
+            "Yasuo Ozu <yasuo@ozu.email>",
         )
 
         # Every emitted entry must satisfy the reader's own required shape:
@@ -1138,7 +1282,26 @@ def cmd_selftest(args, log) -> int:
             "the latest version is natural-ordered, not lexical",
             [p["version"] for p in listing["packages"] if p["name"] == "easytable"] == ["1.1.2"],
         )
+        c.equal(
+            "index.json carries the author",
+            [p["author"] for p in listing["packages"] if p["name"] == "easytable"],
+            ["Shinichi Mogami <mogassy@yahoo.co.jp>"],
+        )
         c.check("site pages exist", (out / "index.html").is_file() and (out / "package" / "xpath.html").is_file())
+
+        # The author has to reach the readable half too, escaped: every real
+        # one in this repository carries an `<email>`.
+        easytable_html = (out / "package" / "easytable.html").read_text(encoding="utf-8")
+        c.check(
+            "the package page shows the author, escaped",
+            "Author: Shinichi Mogami &lt;mogassy@yahoo.co.jp&gt;" in easytable_html,
+        )
+        index_html = (out / "index.html").read_text(encoding="utf-8")
+        c.check("the listing has an Author column", "<th>Author</th>" in index_html)
+        c.check(
+            "the filter box can match an author",
+            'data-author="gfngfn"' in index_html and "dataset.author" in index_html,
+        )
 
         # --- 2. version ordering, which decides what the site calls "latest" --
         c.check("0.0.11 sorts above 0.0.7", version_key("0.0.11") > version_key("0.0.7"))
@@ -1203,10 +1366,13 @@ def cmd_selftest(args, log) -> int:
                 f'  checksum: [ "sha256={"b" * 64}" ]\n}}\n',
                 encoding="utf-8",
             )
+        # `maintainer:` but no `authors:` — the shape where a fallback would
+        # silently publish the curator as the author. It must emit nothing.
         good = opam_pkgs / "satysfi-good" / "satysfi-good.1.0.0"
         good.mkdir(parents=True)
         (good / "opam").write_text(
-            'synopsis: "fine"\nurl {\n  src: "https://example.invalid/good.tar.gz"\n'
+            'synopsis: "fine"\nmaintainer: "A Curator <curator@example.invalid>"\n'
+            'url {\n  src: "https://example.invalid/good.tar.gz"\n'
             f'  checksum: [ "sha512={"c" * 128}" ]\n}}\n',
             encoding="utf-8",
         )
@@ -1234,6 +1400,11 @@ def cmd_selftest(args, log) -> int:
         c.check("no empty-named entry was emitted", not (out4 / "packages" / ".toml").exists())
         good_idx = tomllib.loads((out4 / "packages" / "good.toml").read_text(encoding="utf-8"))
         c.equal("the md5-only version is dropped", sorted(good_idx["versions"]), ["1.0.0"])
+        c.check("a maintainer is NOT published as the author", "author" not in good_idx)
+        c.check(
+            "…and the page carries no byline either",
+            "Author:" not in (out4 / "package" / "good.html").read_text(encoding="utf-8"),
+        )
         info4 = json.loads((out4 / "build-info.json").read_text(encoding="utf-8"))
         skipped = [s for src in info4["sources"] for s in src["skipped"]]
         c.check(
@@ -1261,13 +1432,48 @@ def cmd_selftest(args, log) -> int:
         )
 
         # --- 6. quoting, the realistic way to emit unparseable TOML ---------
-        pkg = Package(name="q", description='a "quoted" \\ description\nsecond line')
+        pkg = Package(
+            name="q",
+            description='a "quoted" \\ description\nsecond line',
+            author='O\'Brien, "Bob" <b@example.invalid>',
+        )
         pkg.releases["1.0"] = Release(
             version="1.0", tarball_url="https://example.invalid/q.tar.gz",
             sha256="d" * 64, sha512=None, source_id="t",
         )
         reparsed = tomllib.loads(package_toml(pkg))
         c.equal("a hostile description round-trips", reparsed["description"], pkg.description)
+        c.equal("a hostile author round-trips", reparsed["author"], pkg.author)
+
+        # --- 7. the `authors:` reader itself --------------------------------
+        print("authors: is read in both of opam's shapes")
+        c.equal(
+            "a bare string",
+            opam_authors('authors: "Ada Lovelace"\nhomepage: "https://example.invalid"\n'),
+            "Ada Lovelace",
+        )
+        c.equal(
+            "a list spanning lines, joined",
+            opam_authors('authors: [\n  "Ada"\n  "Grace"\n]\nlicense: "MIT"\n'),
+            "Ada, Grace",
+        )
+        c.equal("a list on one line", opam_authors('authors: [ "Ada" "Grace" ]\n'), "Ada, Grace")
+        c.equal("no authors: field at all", opam_authors('synopsis: "x"\n'), None)
+        c.equal("an empty list", opam_authors("authors: [\n]\n"), None)
+        # A bracket inside a name would end a naive scan mid-list, dropping
+        # every author after it.
+        c.equal(
+            "a bracket inside a name does not close the list",
+            opam_authors('authors: [ "Ada [the] Countess" "Grace" ]\n'),
+            "Ada [the] Countess, Grace",
+        )
+        # Only column zero is a field: opam nests `authors:`-shaped keys inside
+        # `url { … }` and `extra-source "…" { … }` blocks.
+        c.equal(
+            "an indented occurrence is not a top-level field",
+            opam_field_values('url {\n  authors: "Nested"\n}\n', "authors:"),
+            [],
+        )
 
     print()
     if c.failures:

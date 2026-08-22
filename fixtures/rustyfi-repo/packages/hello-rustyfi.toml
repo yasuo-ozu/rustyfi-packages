@@ -2,7 +2,12 @@
 # field the opam translation can never produce — `dependencies` in the
 # solver's own constraint syntax. Archive URL unfetchable on purpose; see
 # xpath.toml.
+#
+# It is also the only fixture declaring `author` natively; xpath's entry
+# deliberately does not, so the merge has a real author-shaped hole to fill
+# from the lower-precedence opam side.
 description = "A minimal rustyfi-native package, used only by the generator's selftest"
+author = "Yasuo Ozu <yasuo@ozu.email>"
 
 [versions."0.1.0"]
 tarball_url = "https://packages.rustyfi.invalid/hello-rustyfi/hello-rustyfi-0.1.0.tar.gz"

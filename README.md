@@ -52,7 +52,7 @@ provenance stays visible.
 
 ```
 /                      index.html      the readable catalogue + filter box
-                       index.json      the whole-index listing (name, latest, versions, sources)
+                       index.json      the whole-index listing (name, latest, author, versions, sources)
                        index.toml      the same listing, TOML
                        build-info.json what each source contributed, and what it skipped and why
                        style.css
@@ -61,11 +61,12 @@ provenance stays visible.
 ```
 
 A `packages/<name>.toml`, exactly as `rustyfi-satyrographos`'s `registry.rs`
-documents it, plus two keys that reader ignores (`homepage`, and `source` on
-each version, recording which upstream it came from):
+documents it, plus three keys that reader ignores (`author`, `homepage`, and
+`source` on each version, recording which upstream it came from):
 
 ```toml
 description = "Advanced path algorithms in SATySFi (rustyfi-native build)"
+author = "Yasuo Ozu <yasuo@ozu.email>"
 homepage = "https://github.com/yasuo-ozu/satysfi-xpath"
 opam-package = "satysfi-xpath"
 
@@ -85,6 +86,15 @@ the two digests the client verifies; a version whose only checksum is md5 is
 dropped rather than published as something nothing can check. So is a version
 with no downloadable archive at all — `satysfi-dist`'s newer entries carry
 `url { git: … }`, a repository to build from rather than a file to fetch.
+
+`author` comes from the opam `authors:` field of the newest installable
+version, in either shape the repository writes it — a bare
+`authors: "Name <mail>"` and a bracketed list spanning lines, joined with
+commas. It is **not** backfilled from `maintainer:` when a package declares no
+authors: the two name different roles (`satysfi-dist` is authored by `gfngfn`
+and maintained by the repository's curator), and a consumer reading `author`
+would have no way to tell which one it got. An absent key means upstream
+declared none.
 
 opam's `depends:` is **not** translated. It names dependencies by opam id and
 constrains them in a grammar (`&`/`|`, filters) that this index's
@@ -112,8 +122,9 @@ The precedence rule, in full:
    so a native repository pinning one build does not hide the ten releases
    Satyrographos has for the same name. Each `[versions."v"]` records its
    `source`, so a mixed entry stays auditable.
-3. Package-level metadata (`description`, `homepage`) is the winner's; a field
-   only a loser has (`opam-package`) is still filled in.
+3. Package-level metadata (`description`, `author`, `homepage`) is the
+   winner's; a field only a loser has (`opam-package`, and in practice
+   `author`, which no native entry has to repeat) is still filled in.
 
 `rustyfi-repo` wins because it is rustyfi's own curated entry: it can pin a
 rustyfi-ready archive and declare real dependencies, neither of which survives
