@@ -27,7 +27,11 @@ on:
       - "README.md"
       - ".gitignore"
   # 04:17 UTC daily. Off the hour because GitHub's scheduler queues the
-  # top-of-hour slots hardest, and this job has no deadline.
+  # top-of-hour slots hardest, and this job has no deadline. GitHub disables
+  # this schedule after 60 days with no commit to the repo, and a scheduled run
+  # does not itself count as a commit, so a repo that never commits back would
+  # drift into `disabled_inactivity` and stop regenerating. The `keepalive` job
+  # below holds the clock open — see its comment.
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -133,3 +137,43 @@ jobs:
       - name: Deploy to Pages
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+  # Keep the scheduled trigger from being auto-disabled (see the `schedule:`
+  # comment). Done inline rather than with a third-party keepalive action: this
+  # is a handful of git commands anyone can audit, and the workflow already runs
+  # unattended with write access — exactly where an unpinnable dependency is a
+  # liability. It fires only on the daily tick (a push has just reset the clock
+  # anyway) and only after a healthy deploy, so a keepalive commit always marks a
+  # pipeline that actually works.
+  keepalive:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'schedule'
+    # Least privilege: this job writes one commit and nothing else, so it
+    # overrides the workflow's read-only `contents` default rather than the whole
+    # workflow carrying write access.
+    permissions:
+      contents: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Reset the inactivity clock as the 60-day limit approaches
+        run: |
+          # Age of the newest commit, in whole days. Act at 50 so a handful of
+          # scheduled runs can be dropped by GitHub's queue without the clock
+          # running out at 60.
+          age=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          if [ "$age" -lt 50 ]; then
+            echo "HEAD is ${age}d old; clock has room, nothing to do."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Empty, so the branch still holds only inputs. Pushed with the default
+          # GITHUB_TOKEN, whose pushes by design trigger no new workflow run, so
+          # this cannot loop; `[skip ci]` is a visible second guard and costs
+          # nothing.
+          git commit --allow-empty \
+            -m "chore: keepalive — reset scheduled-workflow inactivity timer [skip ci]"
+          git push origin HEAD:main
+          echo "HEAD was ${age}d old; pushed an empty keepalive commit."
